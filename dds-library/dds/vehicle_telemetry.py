@@ -1,0 +1,125 @@
+"""Run the local telemetry bridge or print vehicle statuses from DDS."""
+
+import argparse
+import logging
+from collections.abc import Iterable
+from ipaddress import IPv4Address
+from threading import Lock
+from time import monotonic, sleep
+
+from cyclonedds.domain import Domain, DomainParticipant
+from cyclonedds.pub import DataWriter
+from cyclonedds.sub import DataReader
+from cyclonedds.topic import Topic
+
+from .messages.status import VehicleStatus
+
+
+def print_statuses(samples: Iterable[VehicleStatus]) -> None:
+    paragraphs = [
+        f"[{sample.simulator_id} / {sample.vehicle_id}]\n"
+        f"  Time     {sample.time:.3f}\n"
+        f"  Position x={sample.x:.3f}, y={sample.y:.3f}, z={sample.z:.3f}\n"
+        f"  Speed    {sample.speed:.3f}"
+        for sample in samples
+    ]
+    if paragraphs:
+        content = "\n\n".join(paragraphs)
+        print(f"\n-----\n{content}\n-----", flush=True)
+
+
+class VehiclePublisher:
+    def __init__(self, topic: Topic, simulator_id: str, own_vehicle: str | None = None):
+        self.writer = DataWriter(topic.participant, topic)
+        self.simulator_id = simulator_id
+        self.own_vehicle = own_vehicle
+        self.output_lock = Lock()
+        self.next_output = 0.0
+
+    def publish(self, simulation_time: float, vehicles: dict) -> None:
+        if self.own_vehicle is not None:
+            vehicles = {self.own_vehicle: vehicles[self.own_vehicle]}
+
+        samples = [
+            VehicleStatus(
+                simulator_id=self.simulator_id,
+                vehicle_id=vehicle_id,
+                time=simulation_time,
+                speed=state["speed"],
+                **state["position"],
+            )
+            for vehicle_id, state in vehicles.items()
+        ]
+        for sample in samples:
+            self.writer.write(sample)
+
+        with self.output_lock:
+            now = monotonic()
+            if now >= self.next_output:
+                print_statuses(samples)
+                self.next_output = now + 3.0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("publish", "subscribe"))
+    parser.add_argument("--domain", type=int, default=71)
+    parser.add_argument("--topic", default="UtcsVehicleStatus")
+    parser.add_argument("--simulator-id", default="sim-1")
+    parser.add_argument("--own-vehicle", choices=("player", "enemy"))
+    parser.add_argument("--exclude-simulator")
+    parser.add_argument("--multicast-interface", type=IPv4Address, metavar="LOCAL_IPV4")
+    parser.add_argument("--port", type=int, default=5000)
+    args = parser.parse_args()
+
+    # Keep the domain alive while the participant uses this explicit configuration.
+    multicast_domain = None
+    if args.multicast_interface is not None:
+        multicast_domain = Domain(
+            args.domain,
+            "<CycloneDDS><Domain><General><Interfaces>"
+            f'<NetworkInterface address="{args.multicast_interface}"/>'
+            "</Interfaces><AllowMulticast>true</AllowMulticast>"
+            "</General></Domain></CycloneDDS>",
+        )
+    participant = DomainParticipant(
+        multicast_domain.domain_id if multicast_domain is not None else args.domain
+    )
+    topic = Topic(participant, args.topic, VehicleStatus)
+    if args.mode == "subscribe":
+        receive_status(topic, exclude_simulator=args.exclude_simulator)
+        return
+
+    from onboard.app import create_app
+
+    app = create_app()
+    publisher = VehiclePublisher(topic, args.simulator_id, args.own_vehicle)
+    app.config["VEHICLE_TELEMETRY_PUBLISHER"] = publisher.publish
+    app.logger.setLevel(logging.WARNING)
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    app.run(host="127.0.0.1", port=args.port)
+
+
+def receive_status(topic: Topic, exclude_simulator: str | None = None) -> None:
+    reader = DataReader(topic.participant, topic)
+    print(f"Listening on DDS topic {topic.name}", flush=True)
+    latest: dict[tuple[str, str], VehicleStatus] = {}
+    next_output = monotonic() + 3.0
+    try:
+        while True:
+            for sample in reader.take(100):
+                if isinstance(sample, VehicleStatus) and sample.simulator_id != exclude_simulator:
+                    latest[sample.simulator_id, sample.vehicle_id] = sample
+
+            now = monotonic()
+            if now >= next_output:
+                print_statuses(latest.values())
+                latest.clear()
+                next_output = now + 3.0
+            sleep(min(0.1, next_output - now))
+    except KeyboardInterrupt:
+        return
+
+
+if __name__ == "__main__":
+    main()
