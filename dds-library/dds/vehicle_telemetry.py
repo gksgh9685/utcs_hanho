@@ -2,11 +2,12 @@
 
 import argparse
 import logging
+import os
+from collections import Counter
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
 from ipaddress import IPv4Address
 from threading import Lock
-from time import monotonic, sleep, time_ns
+from time import monotonic, sleep, perf_counter_ns
 
 from cyclonedds.domain import Domain, DomainParticipant
 from cyclonedds.pub import DataWriter
@@ -14,26 +15,24 @@ from cyclonedds.sub import DataReader
 from cyclonedds.topic import Topic
 
 from .messages.status import VehicleStatus
+from .round_trip import PublisherTiming, SubscriberTiming, timing_text
 
 
-TimedStatus = tuple[VehicleStatus, int, int | None]
+TimedStatus = tuple[VehicleStatus, int, int | None, int]
 
 
-def kst(ns: int) -> str:
-    seconds, fraction = divmod(ns, 1_000_000_000)
-    stamp = datetime.fromtimestamp(seconds, timezone(timedelta(hours=9)))
-    return f"{stamp:%Y-%m-%d %H:%M:%S}.{fraction // 1_000_000:03d} KST"
-
-
-def print_statuses(samples: Iterable[TimedStatus]) -> None:
+def print_statuses(samples: Iterable[TimedStatus], results=None) -> None:
+    results = results or {}
     paragraphs = [
-        f"[{sample.simulator_id} / {sample.vehicle_id}]\n"
-        f"  SimTime  {sample.time:.3f}\n"
-        f"  Publish  {kst(sent)}\n"
-        + (f"  Receive  {kst(received)}\n" if received is not None else "")
+        f"[{sample.simulator_id} / {sample.vehicle_id}] [송신 #{sample.sequence}]"
+        + (f" [수신 #{number}]" if received is not None else "")
+        + f"\n  시뮬레이션 시간  {sample.time:.3f}\n"
+        + (f"  송신 경과  {sent / 1e9:.3f}초\n" if received is None else
+           f"  수신 경과  {received / 1e9:.3f}초\n"
+           f"  {timing_text(results.get((sample.simulator_id, sample.sequence)))}\n")
         + f"  Position x={sample.x:.3f}, y={sample.y:.3f}, z={sample.z:.3f}\n"
         f"  Speed    {sample.speed:.3f}"
-        for sample, sent, received in samples
+        for sample, sent, received, number in samples
     ]
     if paragraphs:
         content = "\n\n".join(paragraphs)
@@ -50,7 +49,6 @@ class PublicationLimit:
         self.next_allowed = 0.0
         self.lock = Lock()
         self.received = self.forwarded = 0
-        self.report_at = clock() + 3
 
     def __call__(self, simulation_time, vehicles):
         with self.lock:
@@ -60,9 +58,6 @@ class PublicationLimit:
                 self.publish(simulation_time, vehicles)
                 self.forwarded += 1
                 self.next_allowed = now + self.interval
-            if now >= self.report_at:
-                print(f"valid_http={self.received} forwarded_frames={self.forwarded}", flush=True)
-                self.report_at = now + 3
 
 
 class VehiclePublisher:
@@ -71,6 +66,9 @@ class VehiclePublisher:
         self.simulator_id = simulator_id
         self.own_vehicle = own_vehicle
         self.output_lock = Lock()
+        self.started = perf_counter_ns()
+        self.timing = None
+        self.sent_count = 0
         self.next_output = 0.0
 
     def publish(self, simulation_time: float, vehicles: dict) -> None:
@@ -87,50 +85,60 @@ class VehiclePublisher:
             )
             for vehicle_id, state in vehicles.items()
         ]
-        timed = []
-        for sample in samples:
-            sent = time_ns()
-            self.writer.write(sample, timestamp=sent)
-            timed.append((sample, sent, None))
-
         with self.output_lock:
+            batch = []
+            for sample in samples:
+                sample.sequence = self.sent_count + 1
+                sent = perf_counter_ns()
+                if self.timing is not None:
+                    self.timing.pending[sample.sequence] = sent
+                    self.timing.pending.pop(sample.sequence - 256, None)
+                self.writer.write(sample)
+                self.sent_count += 1
+                batch.append((sample, sent - self.started, None, self.sent_count))
             now = monotonic()
             if now >= self.next_output:
-                print_statuses(timed)
-                self.next_output = now + 3.0
+                print_statuses(batch)
+                self.next_output = now + 1
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("publish", "subscribe"))
-    parser.add_argument("--domain", type=int, default=71)
-    parser.add_argument("--topic", default="UtcsVehicleStatus")
-    parser.add_argument("--simulator-id", default="sim-1")
+    parser.add_argument("--domain", type=int, default=72)
+    parser.add_argument("--topic", default="UtcsVehicleStatusThreePC")
+    parser.add_argument("--simulator-id", default="sim-2")
     parser.add_argument("--own-vehicle", choices=("player", "enemy"))
     parser.add_argument("--exclude-simulator")
     parser.add_argument("--multicast-interface", type=IPv4Address, metavar="LOCAL_IPV4")
-    parser.add_argument("--port", type=int, default=5000)
-    parser.add_argument("--max-hz", type=int, default=0, help="Maximum published frames/s, 0 for unlimited")
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--max-hz", type=int, default=1, help="Maximum publish or subscriber output batches/s, 0 for unlimited")
     args = parser.parse_args()
+    if args.port is None:
+        args.port = 5003 if args.simulator_id == "sim-2" else 5000
     if args.max_hz < 0:
         parser.error("--max-hz must be nonnegative")
 
     # Keep the domain alive while the participant uses this explicit configuration.
     multicast_domain = None
-    if args.multicast_interface is not None:
+    if args.multicast_interface is not None or not os.environ.get("CYCLONEDDS_URI"):
+        interfaces = ""
+        if args.multicast_interface is not None:
+            interfaces = (
+                f'<Interfaces><NetworkInterface address="{args.multicast_interface}"/></Interfaces>'
+            )
         multicast_domain = Domain(
             args.domain,
-            "<CycloneDDS><Domain><General><Interfaces>"
-            f'<NetworkInterface address="{args.multicast_interface}"/>'
-            "</Interfaces><AllowMulticast>true</AllowMulticast>"
-            "</General></Domain></CycloneDDS>",
+            f"<CycloneDDS><Domain><General>{interfaces}"
+            "<AllowMulticast>spdp</AllowMulticast></General></Domain></CycloneDDS>",
         )
     participant = DomainParticipant(
         multicast_domain.domain_id if multicast_domain is not None else args.domain
     )
     topic = Topic(participant, args.topic, VehicleStatus)
     if args.mode == "subscribe":
-        receive_status(topic, exclude_simulator=args.exclude_simulator)
+        timing = SubscriberTiming(topic, args.exclude_simulator or args.simulator_id)
+        receive_status(topic, exclude_simulator=args.exclude_simulator, max_hz=args.max_hz, timing=timing)
         return
 
     from onboard.app import create_app
@@ -142,28 +150,49 @@ def main() -> None:
     )
     app.logger.setLevel(logging.WARNING)
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
-    app.run(host="127.0.0.1", port=args.port)
+    with PublisherTiming(topic, args.simulator_id) as timing:
+        publisher.timing = timing
+        app.run(host="127.0.0.1", port=args.port)
 
 
-def receive_status(topic: Topic, exclude_simulator: str | None = None) -> None:
+def receive_status(topic: Topic, exclude_simulator: str | None = None, max_hz: int = 0, timing=None) -> None:
     reader = DataReader(topic.participant, topic)
     print(f"Listening on DDS topic {topic.name}", flush=True)
-    latest: dict[tuple[str, str], TimedStatus] = {}
-    next_output = monotonic() + 3.0
+    started = perf_counter_ns()
+    received_count: Counter[str] = Counter()
+    interval = 1 / max_hz if max_hz else 0
+    deadline = monotonic() + interval
+    grace = min(0.1, interval / 4)
+    batch: list[TimedStatus] = []
     try:
         while True:
-            for sample in reader.take(100):
+            samples = reader.take(100)
+            for sample in samples:
                 if isinstance(sample, VehicleStatus) and sample.simulator_id != exclude_simulator:
-                    latest[sample.simulator_id, sample.vehicle_id] = (
-                        sample, sample.sample_info.source_timestamp, time_ns()
-                    )
-
+                    received = perf_counter_ns() - started
+                    if timing is not None:
+                        timing.acknowledge(sample)
+                    received_count[sample.simulator_id] += 1
+                    batch.append((
+                        sample, 0, received, received_count[sample.simulator_id]
+                    ))
+            if timing is not None:
+                timing.collect()
             now = monotonic()
-            if now >= next_output:
-                print_statuses(latest.values())
-                latest.clear()
-                next_output = now + 3.0
-            sleep(min(0.1, next_output - now))
+            # Give receipts arriving near the display boundary a short grace period.
+            waiting = timing is not None and timing.tokens and now < deadline + grace
+            if now >= deadline and not waiting:
+                if batch:
+                    if timing is None:
+                        print_statuses(batch)
+                    else:
+                        print_statuses(batch, timing.results)
+                        timing.results.clear()
+                        timing.tokens.clear()
+                    batch = []
+                deadline = max(deadline + interval, now) if interval else now
+            if not samples:
+                sleep(0.002)
     except KeyboardInterrupt:
         return
 

@@ -17,6 +17,7 @@ class MulticastIntegrationTest(unittest.TestCase):
     def test_five_publishers_and_subscribers_exchange_vehicle_status(self):
         root = Path(__file__).resolve().parents[2]
         env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
         env["PYTHONPATH"] = os.pathsep.join(filter(None, (
             str(root / "dds-library"), env.get("PYTHONPATH")
         )))
@@ -72,11 +73,13 @@ class MulticastIntegrationTest(unittest.TestCase):
 
                 complete = True
                 for peer, (_, output) in peers.items():
-                    text = output.read_text(errors="replace")
+                    text = output.read_text(encoding="utf8", errors="replace")
                     self.assertNotIn(f"[{peer} / player]", text)
                     self.assertNotIn(" / enemy]", text)
                     if " / player]" in text:
-                        self.assertRegex(text, r"Publish  .*\.\d{3} KST\s+Receive  .*\.\d{3} KST")
+                        self.assertRegex(text, r"\[송신 #[1-9]\d*\] \[수신 #1\]")
+                        self.assertRegex(text, r"수신 경과  .*\.\d{3}초\s+왕복 시간")
+                    complete &= "편도 추정" in text
                     complete &= all(
                         f"[{remote} / player]" in text for remote in peers if remote != peer
                     )
@@ -85,7 +88,8 @@ class MulticastIntegrationTest(unittest.TestCase):
                 time.sleep(0.25)
 
             for peer, (_, output) in peers.items():
-                text = output.read_text(errors="replace")
+                text = output.read_text(encoding="utf8", errors="replace")
+                self.assertIn("편도 추정", text, f"Missing timing for {peer}")
                 for remote in peers:
                     if remote != peer:
                         self.assertIn(f"[{remote} / player]", text, f"Output from {peer}")
@@ -93,7 +97,14 @@ class MulticastIntegrationTest(unittest.TestCase):
     @staticmethod
     def stop_process(process):
         if process.poll() is None:
-            process.terminate()
+            if os.name == "nt":
+                # The Windows venv launcher starts a child that inherits the log handle.
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    check=True, stdout=subprocess.DEVNULL,
+                )
+            else:
+                process.terminate()
         process.wait(timeout=5)
 
 

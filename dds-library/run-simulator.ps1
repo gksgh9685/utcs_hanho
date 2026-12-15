@@ -16,7 +16,7 @@ try {
         $options += @('--multicast-interface', $LocalIP)
     }
     if ($Mode -eq 'publish') {
-        $options += @('--simulator-id', $SimulatorId, '--own-vehicle', 'player', '--port', '5000')
+        $options += @('--simulator-id', $SimulatorId, '--own-vehicle', 'player')
     } else {
         $options += @('--exclude-simulator', $SimulatorId)
     }

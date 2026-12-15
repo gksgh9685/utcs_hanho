@@ -38,7 +38,7 @@ py -3.11 -m venv .\onboard\.venv
 | 로컬 IPv4 주소 | `192.168.0.82` | `192.168.0.37` |
 | Simulator ID | `sim-1` | `sim-2` |
 | Mode | Simulation | Simulation |
-| Request Port | `5001` | `5000` |
+| Request Port | `5001` | `5003` |
 | Interval | 0.5초 | 0.5초 |
 | Use Enemy Server | 체크 해제 | 체크 해제 |
 

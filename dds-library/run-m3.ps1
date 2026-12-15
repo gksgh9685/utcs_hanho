@@ -2,8 +2,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('publish','subscribe')][string]$Mode,
     [Parameter(Mandatory)][string]$Id,
     [Parameter(Mandatory)][ipaddress]$LocalIP,
-    [ValidateRange(1,65535)][int]$Port = 5000,
-    [ValidateRange(0,1000)][int]$MaxHz = 0,
+    [ValidateRange(1,65535)][int]$Port = $(if ($Id -eq "sim-2") { 5003 } else { 5000 }),
+    [ValidateRange(0,1000)][int]$MaxHz = 1,
     [ValidateSet('spdp','true')][string]$Policy = 'spdp'
 )
 $ErrorActionPreference = 'Stop'
