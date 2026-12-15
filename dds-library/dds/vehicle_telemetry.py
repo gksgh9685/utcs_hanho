@@ -3,9 +3,10 @@
 import argparse
 import logging
 from collections.abc import Iterable
+from datetime import datetime, timedelta, timezone
 from ipaddress import IPv4Address
 from threading import Lock
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
 
 from cyclonedds.domain import Domain, DomainParticipant
 from cyclonedds.pub import DataWriter
@@ -15,13 +16,24 @@ from cyclonedds.topic import Topic
 from .messages.status import VehicleStatus
 
 
-def print_statuses(samples: Iterable[VehicleStatus]) -> None:
+TimedStatus = tuple[VehicleStatus, int, int | None]
+
+
+def kst(ns: int) -> str:
+    seconds, fraction = divmod(ns, 1_000_000_000)
+    stamp = datetime.fromtimestamp(seconds, timezone(timedelta(hours=9)))
+    return f"{stamp:%Y-%m-%d %H:%M:%S}.{fraction // 1_000_000:03d} KST"
+
+
+def print_statuses(samples: Iterable[TimedStatus]) -> None:
     paragraphs = [
         f"[{sample.simulator_id} / {sample.vehicle_id}]\n"
-        f"  Time     {sample.time:.3f}\n"
-        f"  Position x={sample.x:.3f}, y={sample.y:.3f}, z={sample.z:.3f}\n"
+        f"  SimTime  {sample.time:.3f}\n"
+        f"  Publish  {kst(sent)}\n"
+        + (f"  Receive  {kst(received)}\n" if received is not None else "")
+        + f"  Position x={sample.x:.3f}, y={sample.y:.3f}, z={sample.z:.3f}\n"
         f"  Speed    {sample.speed:.3f}"
-        for sample in samples
+        for sample, sent, received in samples
     ]
     if paragraphs:
         content = "\n\n".join(paragraphs)
@@ -75,13 +87,16 @@ class VehiclePublisher:
             )
             for vehicle_id, state in vehicles.items()
         ]
+        timed = []
         for sample in samples:
-            self.writer.write(sample)
+            sent = time_ns()
+            self.writer.write(sample, timestamp=sent)
+            timed.append((sample, sent, None))
 
         with self.output_lock:
             now = monotonic()
             if now >= self.next_output:
-                print_statuses(samples)
+                print_statuses(timed)
                 self.next_output = now + 3.0
 
 
@@ -133,13 +148,15 @@ def main() -> None:
 def receive_status(topic: Topic, exclude_simulator: str | None = None) -> None:
     reader = DataReader(topic.participant, topic)
     print(f"Listening on DDS topic {topic.name}", flush=True)
-    latest: dict[tuple[str, str], VehicleStatus] = {}
+    latest: dict[tuple[str, str], TimedStatus] = {}
     next_output = monotonic() + 3.0
     try:
         while True:
             for sample in reader.take(100):
                 if isinstance(sample, VehicleStatus) and sample.simulator_id != exclude_simulator:
-                    latest[sample.simulator_id, sample.vehicle_id] = sample
+                    latest[sample.simulator_id, sample.vehicle_id] = (
+                        sample, sample.sample_info.source_timestamp, time_ns()
+                    )
 
             now = monotonic()
             if now >= next_output:

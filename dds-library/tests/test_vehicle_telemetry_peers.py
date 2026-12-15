@@ -75,6 +75,8 @@ class MulticastIntegrationTest(unittest.TestCase):
                     text = output.read_text(errors="replace")
                     self.assertNotIn(f"[{peer} / player]", text)
                     self.assertNotIn(" / enemy]", text)
+                    if " / player]" in text:
+                        self.assertRegex(text, r"Publish  .*\.\d{3} KST\s+Receive  .*\.\d{3} KST")
                     complete &= all(
                         f"[{remote} / player]" in text for remote in peers if remote != peer
                     )
