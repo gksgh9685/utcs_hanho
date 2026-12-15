@@ -17,7 +17,9 @@ class MulticastIntegrationTest(unittest.TestCase):
     def test_five_publishers_and_subscribers_exchange_vehicle_status(self):
         root = Path(__file__).resolve().parents[2]
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(root / "dds-library")
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+            str(root / "dds-library"), env.get("PYTHONPATH")
+        )))
         topic = f"VehicleStatusTest{os.getpid()}"
         samples = {
             "time": 1,

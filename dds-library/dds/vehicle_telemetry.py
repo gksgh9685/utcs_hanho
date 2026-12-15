@@ -28,6 +28,31 @@ def print_statuses(samples: Iterable[VehicleStatus]) -> None:
         print(f"\n-----\n{content}\n-----", flush=True)
 
 
+class PublicationLimit:
+    """Forward the first valid HTTP sample after each minimum interval."""
+
+    def __init__(self, publish, hz, clock=monotonic):
+        self.publish = publish
+        self.interval = 1 / hz
+        self.clock = clock
+        self.next_allowed = 0.0
+        self.lock = Lock()
+        self.received = self.forwarded = 0
+        self.report_at = clock() + 3
+
+    def __call__(self, simulation_time, vehicles):
+        with self.lock:
+            now = self.clock()
+            self.received += 1
+            if now >= self.next_allowed:
+                self.publish(simulation_time, vehicles)
+                self.forwarded += 1
+                self.next_allowed = now + self.interval
+            if now >= self.report_at:
+                print(f"valid_http={self.received} forwarded_frames={self.forwarded}", flush=True)
+                self.report_at = now + 3
+
+
 class VehiclePublisher:
     def __init__(self, topic: Topic, simulator_id: str, own_vehicle: str | None = None):
         self.writer = DataWriter(topic.participant, topic)
@@ -70,7 +95,10 @@ def main() -> None:
     parser.add_argument("--exclude-simulator")
     parser.add_argument("--multicast-interface", type=IPv4Address, metavar="LOCAL_IPV4")
     parser.add_argument("--port", type=int, default=5000)
+    parser.add_argument("--max-hz", type=int, default=0, help="Maximum published frames/s, 0 for unlimited")
     args = parser.parse_args()
+    if args.max_hz < 0:
+        parser.error("--max-hz must be nonnegative")
 
     # Keep the domain alive while the participant uses this explicit configuration.
     multicast_domain = None
@@ -94,7 +122,9 @@ def main() -> None:
 
     app = create_app()
     publisher = VehiclePublisher(topic, args.simulator_id, args.own_vehicle)
-    app.config["VEHICLE_TELEMETRY_PUBLISHER"] = publisher.publish
+    app.config["VEHICLE_TELEMETRY_PUBLISHER"] = (
+        PublicationLimit(publisher.publish, args.max_hz) if args.max_hz else publisher.publish
+    )
     app.logger.setLevel(logging.WARNING)
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
     app.run(host="127.0.0.1", port=args.port)
