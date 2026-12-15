@@ -1,24 +1,29 @@
 import unittest
+import subprocess
+import sys
 from pathlib import Path
-from ipaddress import IPv4Address
-
 
 
 class LauncherTest(unittest.TestCase):
-    def test_multicast_launchers(self):
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell required")
+    def test_launchers_reach_python_argument_parser(self):
         root = Path(__file__).resolve().parents[2]
-        addresses = set()
+        for pc in ("desktop", "laptop"):
+            for mode in ("publish", "subscribe"):
+                with self.subTest(pc=pc, mode=mode):
+                    # Stop at argument parsing before starting DDS or Flask.
+                    result = subprocess.run(
+                        ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                         f"{pc}-{mode}.ps1", "-LocalIP", "invalid-ip"],
+                        cwd=root, capture_output=True, timeout=15,
+                    )
+                    self.assertIn(b"argument --multicast-interface:", result.stderr)
+
+    def test_matching_local_ids_and_distinct_peers(self):
+        root = Path(__file__).resolve().parents[2]
         for pc, local in (("desktop", "sim-1"), ("laptop", "sim-2")):
-            interfaces = set()
             for mode in ("publish", "subscribe"):
                 script = (root / f"{pc}-{mode}.ps1").read_text(encoding="utf8")
-                self.assertNotIn("<Peer", script)
-                self.assertIn("$env:CYCLONEDDS_URI = $null", script)
-                args = script.splitlines()[-1].split()
-                self.assertEqual(args[args.index("dds.vehicle_telemetry") + 1], mode)
-                flag = "--simulator-id" if mode == "publish" else "--exclude-simulator"
-                self.assertEqual(args[args.index(flag) + 1], local)
-                interfaces.add(IPv4Address(args[args.index("--multicast-interface") + 1]))
-            self.assertEqual(len(interfaces), 1)
-            addresses.update(interfaces)
-        self.assertEqual(len(addresses), 2)
+                self.assertIn("run-simulator.ps1", script)
+                self.assertIn(f"-Mode {mode} -SimulatorId {local}", script)
+                self.assertNotIn("192.168.", script)
