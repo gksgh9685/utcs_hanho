@@ -17,7 +17,10 @@ class MulticastIntegrationTest(unittest.TestCase):
     def test_five_publishers_and_subscribers_exchange_vehicle_status(self):
         root = Path(__file__).resolve().parents[2]
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(root / "dds-library")
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+            str(root / "dds-library"), env.get("PYTHONPATH")
+        )))
         topic = f"VehicleStatusTest{os.getpid()}"
         samples = {
             "time": 1,
@@ -49,7 +52,9 @@ class MulticastIntegrationTest(unittest.TestCase):
                         "publish", "--simulator-id", peer, "--own-vehicle", "player",
                         "--port", str(port),
                     ] + settings,
-                    cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    cwd=root, env=env, stdout=stack.enter_context(
+                        (log_dir / f"{peer}-sender.log").open("wb")
+                    ), stderr=subprocess.STDOUT,
                 )
                 stack.callback(self.stop_process, producer)
                 peers[peer] = (port, log_path)
@@ -70,9 +75,14 @@ class MulticastIntegrationTest(unittest.TestCase):
 
                 complete = True
                 for peer, (_, output) in peers.items():
-                    text = output.read_text(errors="replace")
+                    text = output.read_text(encoding="utf-8", errors="replace")
+                    sent = (log_dir / f"{peer}-sender.log").read_text(encoding="utf-8", errors="replace")
+                    complete &= "왕복 시간(RTT)" in sent
                     self.assertNotIn(f"[{peer} / player]", text)
                     self.assertNotIn(" / enemy]", text)
+                    if " / player]" in text:
+                        self.assertRegex(text, r"\[송신 #[1-9]\d*\] \[수신 #[1-9]\d*\]")
+                        self.assertRegex(text, r"시뮬레이션 시간  .*\s+송신 시각  .*\.\d{3} KST\s+수신 시각  .*\.\d{3} KST")
                     complete &= all(
                         f"[{remote} / player]" in text for remote in peers if remote != peer
                     )
@@ -81,7 +91,9 @@ class MulticastIntegrationTest(unittest.TestCase):
                 time.sleep(0.25)
 
             for peer, (_, output) in peers.items():
-                text = output.read_text(errors="replace")
+                sent = (log_dir / f"{peer}-sender.log").read_text(encoding="utf-8", errors="replace")
+                self.assertIn("왕복 시간(RTT)", sent)
+                text = output.read_text(encoding="utf-8", errors="replace")
                 for remote in peers:
                     if remote != peer:
                         self.assertIn(f"[{remote} / player]", text, f"Output from {peer}")

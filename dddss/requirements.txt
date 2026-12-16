@@ -1,0 +1,2 @@
+cyclonedds==11.1.0
+Flask==3.1.3

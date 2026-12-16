@@ -17,3 +17,4 @@ class VehicleStatus(IdlStruct):
     y: float
     z: float
     speed: float
+    sequence: int = 0
