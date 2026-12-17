@@ -1,3 +1,16 @@
+[DDS-Coordinate-desk4.zip](https://github.com/user-attachments/files/36482570/DDS-Coordinate-desk4.zip)
+
+py -3.11 -m venv .venv
+
+.\.venv\Scripts\python.exe -X utf8 -m pip install --only-binary=:all: -r requirements.txt
+
+.\.venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests -v
+
+$env:CYCLONEDDS_URI = $null
+
+.\.venv\Scripts\python.exe -B -X utf8 -m dds.coordinate_note desk4 --ip 192.168.0.79
+
+
 # 개발 참여 가이드
 
 ## 작업 절차
