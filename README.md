@@ -1,9 +1,3 @@
-cd C:\Users\acorn\Desktop\UTCS-dds_pub_sub_M3
-
-$env:CYCLONEDDS_URI = $null
-
-.\ddddds\.venv\Scripts\python.exe -B -X utf8 .\coordinate-demo\dds\coordinate_note.py desk1 --ip 192.168.0.61
-
 # UTCS
 
 Unmanned Tank Control System — 프로젝트 개발용 저장소.
