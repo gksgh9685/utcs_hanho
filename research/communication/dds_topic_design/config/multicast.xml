@@ -1,0 +1,18 @@
+<CycloneDDS>
+  <Domain Id="71">
+    <General>
+      <Interfaces>
+        <NetworkInterface autodetermine="true" prefer_multicast="true"/>
+      </Interfaces>
+      <AllowMulticast>true</AllowMulticast>
+    </General>
+  </Domain>
+  <Domain Id="75">
+    <General>
+      <Interfaces>
+        <NetworkInterface autodetermine="true" prefer_multicast="true"/>
+      </Interfaces>
+      <AllowMulticast>true</AllowMulticast>
+    </General>
+  </Domain>
+</CycloneDDS>
